@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O365 Sign-In Errors — Reports</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="site">
+    <h1>O365 Sign-In Errors</h1>
+    <nav>
+      <a href="index.html">Dashboard</a>
+      <a href="reports.html" class="active">Reports</a>
+    </nav>
+  </header>
+
+  <div class="error-banner" id="errBanner"></div>
+
+  <div class="filters">
+    <div class="group">
+      <label for="startDate">From</label><input type="date" id="startDate">
+      <label for="endDate">to</label><input type="date" id="endDate">
+    </div>
+    <div class="group">
+      <label for="sourceSel">Source</label>
+      <select id="sourceSel">
+        <option value="All">All</option>
+        <option value="Interactive">Interactive</option>
+        <option value="NonInteractive">NonInteractive</option>
+      </select>
+    </div>
+    <div class="group">
+      <label for="errorsOnly">Errors only</label>
+      <input type="checkbox" id="errorsOnly" checked>
+    </div>
+    <div class="group"><input type="text" id="fReason" placeholder="Failure reason contains…" size="20"></div>
+    <div class="group"><input type="number" id="fCode" placeholder="Error code" style="width:100px"></div>
+    <div class="group"><input type="text" id="fApp" placeholder="App contains…" size="14"></div>
+    <div class="group"><input type="text" id="fUser" placeholder="User (UPN) contains…" size="16"></div>
+    <div class="group"><input type="text" id="fDomain" placeholder="Domain" size="12"></div>
+    <button class="action" id="applyBtn">Apply</button>
+    <button class="action secondary" id="resetBtn">Reset</button>
+    <span class="spacer"></span>
+    <button class="action secondary" id="csvBtn" title="Exports the first 1,000 matching rows">Export CSV</button>
+  </div>
+
+  <div class="card full">
+    <div class="card-head">
+      <h2 id="resultCount">–</h2>
+      <span class="sub">newest first · click a row for full details</span>
+    </div>
+    <div class="table-scroll" style="max-height: 640px">
+      <table class="data" id="resultsTable">
+        <thead>
+          <tr>
+            <th>Time</th><th>Source</th><th>User</th><th>Application</th>
+            <th>Client app</th><th>IP address</th><th>Location</th>
+            <th class="num">Code</th><th>Failure reason</th>
+          </tr>
+        </thead>
+        <tbody id="resultsBody"></tbody>
+      </table>
+      <div class="empty-note" id="emptyNote" style="display:none">No matching sign-ins</div>
+    </div>
+    <div class="pager">
+      <button class="action secondary" id="prevBtn">‹ Prev</button>
+      <span id="pageInfo"></span>
+      <button class="action secondary" id="nextBtn">Next ›</button>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = sel => document.querySelector(sel);
+const PAGE = 50;
+let offset = 0, total = 0;
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;   // untrusted values: textContent only
+  return n;
+}
+const fmt = n => Number(n).toLocaleString("en-US");
+
+function isoMinus(iso, days) {
+  const d = new Date(iso + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().slice(0, 10);
+}
+
+function filterParams() {
+  const p = new URLSearchParams();
+  const set = (k, v) => { if (v !== "" && v !== null && v !== undefined) p.set(k, v); };
+  set("start", $("#startDate").value);
+  set("end", $("#endDate").value);
+  if ($("#sourceSel").value !== "All") set("source", $("#sourceSel").value);
+  if ($("#errorsOnly").checked) set("errors_only", "true");
+  set("status_failure_reason", $("#fReason").value.trim());
+  set("status_error_code", $("#fCode").value.trim());
+  set("app_display_name", $("#fApp").value.trim());
+  set("user_principal_name", $("#fUser").value.trim());
+  set("domain_name", $("#fDomain").value.trim());
+  return p;
+}
+
+async function fetchPage(theOffset, limit) {
+  const p = filterParams();
+  p.set("order", "desc");   // newest first
+  p.set("limit", limit);
+  p.set("offset", theOffset);
+  const res = await fetch("/signins?" + p.toString());
+  if (!res.ok) throw new Error("API returned " + res.status);
+  return { rows: await res.json(), total: Number(res.headers.get("X-Total-Count") || 0) };
+}
+
+function locationOf(r) {
+  return [r.location_city, r.location_countryOrRegion].filter(Boolean).join(", ");
+}
+
+const DETAIL_FIELDS = [
+  ["id", "Record id"], ["createdDateTimeIso", "Time (ISO)"], ["source", "Source"],
+  ["userDisplayName", "User display name"], ["userPrincipalName", "User principal name"],
+  ["userId", "User id"], ["appDisplayName", "Application"], ["appId", "App id"],
+  ["clientAppUsed", "Client app"], ["ipAddress", "IP address"],
+  ["status_errorCode", "Error code"], ["status_failureReason", "Failure reason"],
+  ["status_additionalDetails", "Additional details"],
+  ["location_city", "City"], ["location_state", "State"], ["location_countryOrRegion", "Country"],
+  ["isInteractive", "Interactive"], ["riskState", "Risk state"], ["userType", "User type"],
+  ["servicePrincipalName", "Service principal"], ["resourceDisplayName", "Resource"],
+  ["sessionId", "Session id"],
+];
+
+function renderRows(rows) {
+  const body = $("#resultsBody");
+  body.replaceChildren();
+  $("#emptyNote").style.display = rows.length ? "none" : "";
+  for (const r of rows) {
+    const tr = el("tr");
+    tr.style.cursor = "pointer";
+    const reason = el("td", null, r.status_failureReason || "");
+    reason.style.maxWidth = "340px";
+    reason.style.overflow = "hidden";
+    reason.style.textOverflow = "ellipsis";
+    reason.style.whiteSpace = "nowrap";
+    reason.title = r.status_failureReason || "";
+    tr.append(
+      el("td", null, r.createdDateTimeIso || r.createdDateTime || ""),
+      el("td", null, r.source),
+      el("td", null, r.userPrincipalName || r.userDisplayName || ""),
+      el("td", null, r.appDisplayName || ""),
+      el("td", null, r.clientAppUsed || ""),
+      el("td", null, r.ipAddress || ""),
+      el("td", null, locationOf(r)),
+      el("td", "num", r.status_errorCode === null ? "" : String(r.status_errorCode)),
+      reason,
+    );
+    tr.addEventListener("click", () => toggleDetail(tr, r));
+    body.appendChild(tr);
+  }
+}
+
+function toggleDetail(tr, r) {
+  if (tr.nextSibling && tr.nextSibling.classList.contains("detail-row")) {
+    tr.nextSibling.remove();
+    return;
+  }
+  document.querySelectorAll(".detail-row").forEach(n => n.remove());
+  const dtr = el("tr", "detail-row");
+  const td = el("td");
+  td.colSpan = 9;
+  const grid = el("div", "detail-grid");
+  for (const [key, label] of DETAIL_FIELDS) {
+    const cell = el("div");
+    cell.append(el("div", "k", label), el("div", "v", r[key] === null || r[key] === undefined ? "–" : String(r[key])));
+    grid.appendChild(cell);
+  }
+  td.appendChild(grid);
+  dtr.appendChild(td);
+  tr.after(dtr);
+}
+
+function renderPager() {
+  const page = Math.floor(offset / PAGE) + 1;
+  const pages = Math.max(1, Math.ceil(total / PAGE));
+  $("#pageInfo").textContent = `page ${fmt(page)} of ${fmt(pages)}`;
+  $("#prevBtn").disabled = offset === 0;
+  $("#nextBtn").disabled = offset + PAGE >= total;
+  $("#resultCount").textContent = fmt(total) + " matching sign-ins";
+}
+
+async function load() {
+  const card = document.querySelector(".card");
+  card.classList.add("loading");
+  $("#errBanner").style.display = "none";
+  try {
+    const page = await fetchPage(offset, PAGE);
+    total = page.total;
+    renderRows(page.rows);
+    renderPager();
+  } catch (err) {
+    const banner = $("#errBanner");
+    banner.textContent = "Failed to load data: " + err.message;
+    banner.style.display = "block";
+  } finally {
+    card.classList.remove("loading");
+  }
+}
+
+$("#applyBtn").addEventListener("click", () => { offset = 0; load(); });
+document.querySelectorAll(".filters input, .filters select").forEach(inp => {
+  inp.addEventListener("keydown", e => { if (e.key === "Enter") { offset = 0; load(); } });
+});
+$("#resetBtn").addEventListener("click", () => {
+  const end = window.dataMax || new Date().toISOString().slice(0, 10);
+  $("#startDate").value = isoMinus(end, 89);
+  $("#endDate").value = end;
+  $("#sourceSel").value = "All";
+  $("#errorsOnly").checked = true;
+  for (const id of ["fReason", "fCode", "fApp", "fUser", "fDomain"]) $("#" + id).value = "";
+  offset = 0;
+  load();
+});
+$("#prevBtn").addEventListener("click", () => { offset = Math.max(0, offset - PAGE); load(); });
+$("#nextBtn").addEventListener("click", () => { offset += PAGE; load(); });
+
+$("#csvBtn").addEventListener("click", async () => {
+  try {
+    const { rows } = await fetchPage(0, 1000);
+    const cols = DETAIL_FIELDS.map(f => f[0]);
+    const esc = v => {
+      const s = v === null || v === undefined ? "" : String(v);
+      return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    const csv = [cols.join(",")].concat(rows.map(r => cols.map(c => esc(r[c])).join(","))).join("\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    a.download = "o365_signins.csv";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (err) {
+    const banner = $("#errBanner");
+    banner.textContent = "Export failed: " + err.message;
+    banner.style.display = "block";
+  }
+});
+
+/* ---------- init: apply deep-link params, default to last 3 months ---------- */
+(async function init() {
+  try {
+    const res = await fetch("/meta");
+    if (res.ok) { const meta = await res.json(); window.dataMax = meta.max_day; }
+  } catch (e) { /* ignore */ }
+  const q = new URLSearchParams(location.search);
+  const end = q.get("end") || window.dataMax || new Date().toISOString().slice(0, 10);
+  $("#startDate").value = q.get("start") || isoMinus(end, 89);
+  $("#endDate").value = end;
+  if (q.get("source")) $("#sourceSel").value = q.get("source");
+  $("#errorsOnly").checked = q.get("errors_only") !== "false";
+  if (q.get("status_failure_reason")) $("#fReason").value = q.get("status_failure_reason");
+  if (q.get("status_error_code")) $("#fCode").value = q.get("status_error_code");
+  if (q.get("app_display_name")) $("#fApp").value = q.get("app_display_name");
+  if (q.get("user_principal_name")) $("#fUser").value = q.get("user_principal_name");
+  if (q.get("domain_name")) $("#fDomain").value = q.get("domain_name");
+  load();
+})();
+</script>
+</body>
+</html>

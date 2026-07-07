@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O365 Sign-In Errors — Dashboard</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="site">
+    <h1>O365 Sign-In Errors</h1>
+    <nav>
+      <a href="index.html" class="active">Dashboard</a>
+      <a href="reports.html">Reports</a>
+    </nav>
+    <span class="meta-note" id="metaNote"></span>
+  </header>
+
+  <div class="error-banner" id="errBanner"></div>
+
+  <div class="filters" id="filters">
+    <div class="group" id="presets">
+      <button class="chip" data-days="7">Last 7 days</button>
+      <button class="chip" data-days="30">Last 30 days</button>
+      <button class="chip selected" data-days="90">Last 3 months</button>
+      <button class="chip" data-days="365">Last year</button>
+      <button class="chip" data-days="all">All data</button>
+    </div>
+    <div class="group">
+      <label for="startDate">From</label><input type="date" id="startDate">
+      <label for="endDate">to</label><input type="date" id="endDate">
+    </div>
+    <div class="group">
+      <label for="sourceSel">Source</label>
+      <select id="sourceSel">
+        <option value="All">All</option>
+        <option value="Interactive">Interactive</option>
+        <option value="NonInteractive">NonInteractive</option>
+      </select>
+    </div>
+  </div>
+
+  <div id="content">
+    <div class="tiles" id="tiles"></div>
+
+    <div class="cards">
+      <div class="card full">
+        <div class="card-head">
+          <h2>Failed sign-ins per day</h2>
+          <span class="sub" id="trendSub"></span>
+          <button class="toggle" data-card="trend">Table</button>
+        </div>
+        <div class="chart-view"><div class="chart-box" id="trendChart"></div></div>
+        <div class="table-view" style="display:none"><div class="table-scroll" id="trendTable"></div></div>
+      </div>
+
+      <div class="card" data-bd="top_failure_reasons">
+        <div class="card-head"><h2>Top failure reasons</h2>
+          <button class="toggle" data-card="top_failure_reasons">Table</button></div>
+        <div class="chart-view"></div>
+        <div class="table-view" style="display:none"><div class="table-scroll"></div></div>
+      </div>
+
+      <div class="card" data-bd="top_error_codes">
+        <div class="card-head"><h2>Top error codes</h2>
+          <button class="toggle" data-card="top_error_codes">Table</button></div>
+        <div class="chart-view"></div>
+        <div class="table-view" style="display:none"><div class="table-scroll"></div></div>
+      </div>
+
+      <div class="card" data-bd="top_apps">
+        <div class="card-head"><h2>Top applications with failures</h2>
+          <button class="toggle" data-card="top_apps">Table</button></div>
+        <div class="chart-view"></div>
+        <div class="table-view" style="display:none"><div class="table-scroll"></div></div>
+      </div>
+
+      <div class="card" data-bd="top_users">
+        <div class="card-head"><h2>Most-affected users</h2>
+          <button class="toggle" data-card="top_users">Table</button></div>
+        <div class="chart-view"></div>
+        <div class="table-view" style="display:none"><div class="table-scroll"></div></div>
+      </div>
+
+      <div class="card" data-bd="top_countries">
+        <div class="card-head"><h2>Failures by country</h2>
+          <button class="toggle" data-card="top_countries">Table</button></div>
+        <div class="chart-view"></div>
+        <div class="table-view" style="display:none"><div class="table-scroll"></div></div>
+      </div>
+
+      <div class="card" data-bd="top_client_apps">
+        <div class="card-head"><h2>Failures by client app</h2>
+          <button class="toggle" data-card="top_client_apps">Table</button></div>
+        <div class="chart-view"></div>
+        <div class="table-view" style="display:none"><div class="table-scroll"></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="viz-tooltip" id="tooltip"></div>
+
+<script>
+"use strict";
+const $ = (sel, root) => (root || document).querySelector(sel);
+const state = { start: null, end: null, source: "All" };
+let lastData = null;
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;   // untrusted labels: textContent only
+  return n;
+}
+const fmt = n => Number(n).toLocaleString("en-US");
+const fmtCompact = n => Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(n);
+const pct = x => (x * 100).toFixed(x * 100 >= 10 ? 1 : 2) + "%";
+const dayLabel = d => new Date(d + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" });
+
+function isoMinus(iso, days) {
+  const d = new Date(iso + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().slice(0, 10);
+}
+
+/* ---------- tooltip ---------- */
+const tt = $("#tooltip");
+function showTooltip(evt, build) {
+  tt.replaceChildren();
+  build(tt);
+  tt.style.display = "block";
+  const pad = 14;
+  let x = evt.clientX + pad, y = evt.clientY + pad;
+  const r = tt.getBoundingClientRect();
+  if (x + r.width > innerWidth - 8) x = evt.clientX - r.width - pad;
+  if (y + r.height > innerHeight - 8) y = evt.clientY - r.height - pad;
+  tt.style.left = x + "px";
+  tt.style.top = y + "px";
+}
+function hideTooltip() { tt.style.display = "none"; }
+
+function ttRow(box, keyColor, name, value) {
+  const row = el("div", "tt-row");
+  const key = el("span", "tt-key");
+  if (keyColor) key.style.borderTopColor = keyColor; else key.style.visibility = "hidden";
+  row.append(key, el("span", "tt-val", value), el("span", "tt-name", name));
+  box.appendChild(row);
+}
+
+/* ---------- filters ---------- */
+function selectChip(chip) {
+  document.querySelectorAll("#presets .chip").forEach(c => c.classList.remove("selected"));
+  if (chip) chip.classList.add("selected");
+}
+document.querySelectorAll("#presets .chip").forEach(chip => {
+  chip.addEventListener("click", () => {
+    selectChip(chip);
+    const days = chip.dataset.days;
+    if (days === "all") {
+      state.start = window.dataMin || null;
+      state.end = window.dataMax || null;
+    } else {
+      state.end = window.dataMax || new Date().toISOString().slice(0, 10);
+      state.start = isoMinus(state.end, Number(days) - 1);
+    }
+    $("#startDate").value = state.start || "";
+    $("#endDate").value = state.end || "";
+    load();
+  });
+});
+$("#startDate").addEventListener("change", e => { state.start = e.target.value || null; selectChip(null); load(); });
+$("#endDate").addEventListener("change", e => { state.end = e.target.value || null; selectChip(null); load(); });
+$("#sourceSel").addEventListener("change", e => { state.source = e.target.value; load(); });
+
+/* ---------- data ---------- */
+function queryString(extra) {
+  const p = new URLSearchParams();
+  if (state.start) p.set("start", state.start);
+  if (state.end) p.set("end", state.end);
+  if (state.source !== "All") p.set("source", state.source);
+  for (const [k, v] of Object.entries(extra || {})) p.set(k, v);
+  return p.toString();
+}
+
+async function load() {
+  const content = $("#content");
+  content.classList.add("loading");   // hold previous render, no skeleton flash
+  $("#errBanner").style.display = "none";
+  try {
+    const res = await fetch("/errors/summary?" + queryString());
+    if (!res.ok) throw new Error("API returned " + res.status);
+    lastData = await res.json();
+    render(lastData);
+  } catch (err) {
+    const banner = $("#errBanner");
+    banner.textContent = "Failed to load data: " + err.message;
+    banner.style.display = "block";
+  } finally {
+    content.classList.remove("loading");
+  }
+}
+
+/* ---------- tiles ---------- */
+function tile(label, value, sub, titleText) {
+  const t = el("div", "tile");
+  t.append(el("div", "label", label));
+  const v = el("div", "value", value);
+  if (titleText) v.title = titleText;
+  t.appendChild(v);
+  if (sub) t.append(el("div", "sub", sub));
+  return t;
+}
+
+function render(d) {
+  const tiles = $("#tiles");
+  tiles.replaceChildren(
+    tile("Total sign-ins", fmtCompact(d.total_signins), null, fmt(d.total_signins)),
+    tile("Failed sign-ins", fmtCompact(d.total_errors), null, fmt(d.total_errors)),
+    tile("Error rate", pct(d.error_rate)),
+    tile("Users affected", fmtCompact(d.distinct_users_affected), null, fmt(d.distinct_users_affected)),
+    tile("Distinct failure reasons", fmt(d.distinct_failure_reasons),
+         fmt(d.distinct_error_codes) + " error codes"),
+  );
+  $("#trendSub").textContent = d.daily.length ? `${dayLabel(d.daily[0].day)} – ${dayLabel(d.daily[d.daily.length - 1].day)}` : "";
+  renderTrend(d.daily);
+  renderTrendTable(d.daily);
+
+  renderBars("top_failure_reasons", d.top_failure_reasons, lbl => reportsLink({ status_failure_reason: lbl }));
+  renderBars("top_error_codes",
+    d.top_error_codes.map(r => ({ label: r.code + (r.example_reason ? " — " + r.example_reason : ""), count: r.count, code: r.code })),
+    row => reportsLink({ status_error_code: row.code }), true);
+  renderBars("top_apps", d.top_apps, lbl => reportsLink({ app_display_name: lbl }));
+  renderBars("top_users", d.top_users, lbl => reportsLink({ user_principal_name: lbl }));
+  renderBars("top_countries", d.top_countries, null);
+  renderBars("top_client_apps", d.top_client_apps, lbl => reportsLink({ client_app_used: lbl }));
+}
+
+function reportsLink(extra) {
+  return "reports.html?" + queryString({ errors_only: "true", ...extra });
+}
+
+/* ---------- horizontal bars ---------- */
+function renderBars(key, rows, linkFor, rowsAreObjects) {
+  const card = document.querySelector(`.card[data-bd="${key}"]`);
+  const view = $(".chart-view", card);
+  view.replaceChildren();
+  if (!rows.length) { view.appendChild(el("div", "empty-note", "No failures in this range")); }
+  const max = Math.max(...rows.map(r => r.count), 1);
+  for (const r of rows) {
+    const hasLabel = r.label !== null && r.label !== "";
+    const label = hasLabel ? String(r.label) : "(unknown)";
+    const row = el("div", "bar-row");
+    const lab = el("div", "bar-label", label);
+    lab.title = label;
+    const track = el("div", "bar-track");
+    const bar = el("div", "bar");
+    bar.style.width = (r.count / max * 82) + "%";
+    bar.setAttribute("tabindex", "0");
+    bar.setAttribute("role", "img");
+    bar.setAttribute("aria-label", `${label}: ${fmt(r.count)} failures`);
+    const hover = evt => showTooltip(evt, box => {
+      box.appendChild(el("div", "tt-title", label));
+      ttRow(box, getComputedStyle(document.documentElement).getPropertyValue("--series-1"), "failed sign-ins", fmt(r.count));
+    });
+    bar.addEventListener("pointermove", hover);
+    bar.addEventListener("focus", e => hover({ clientX: bar.getBoundingClientRect().left + 40, clientY: bar.getBoundingClientRect().top }));
+    bar.addEventListener("pointerleave", hideTooltip);
+    bar.addEventListener("blur", hideTooltip);
+    if (linkFor && hasLabel) {
+      const href = rowsAreObjects ? linkFor(r) : linkFor(label);
+      bar.addEventListener("click", () => { location.href = href; });
+      bar.addEventListener("keydown", e => { if (e.key === "Enter") location.href = href; });
+      bar.style.cursor = "pointer";
+    } else {
+      bar.style.cursor = "default";
+    }
+    track.append(bar, el("span", "bar-value", fmt(r.count)));
+    row.append(lab, track);
+    view.appendChild(row);
+  }
+  // table twin
+  const scroll = $(".table-view .table-scroll", card);
+  scroll.replaceChildren(countTable(rows));
+}
+
+function countTable(rows) {
+  const t = el("table", "data");
+  const thead = el("thead"); const hr = el("tr");
+  hr.append(el("th", null, "Label"), Object.assign(el("th", "num", "Failures")));
+  thead.appendChild(hr); t.appendChild(thead);
+  const tb = el("tbody");
+  for (const r of rows) {
+    const tr = el("tr");
+    tr.append(el("td", null, r.label === null || r.label === "" ? "(unknown)" : String(r.label)),
+              el("td", "num", fmt(r.count)));
+    tb.appendChild(tr);
+  }
+  t.appendChild(tb);
+  return t;
+}
+
+/* ---------- trend line chart ---------- */
+const SVGNS = "http://www.w3.org/2000/svg";
+function svgEl(tag, attrs) {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+  return n;
+}
+function niceStep(v) {
+  if (v <= 0) return 1;
+  const mag = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 2, 2.5, 5, 10]) {
+    const step = m * mag;
+    if (v <= step && Number.isInteger(step)) return step;
+  }
+  return 10 * mag;
+}
+
+function renderTrend(daily) {
+  const box = $("#trendChart");
+  box.replaceChildren();
+  if (!daily.length) { box.appendChild(el("div", "empty-note", "No data in this range")); return; }
+
+  const critical = getComputedStyle(document.documentElement).getPropertyValue("--status-critical").trim();
+  const W = Math.max(box.clientWidth || 900, 320), H = 260;
+  const m = { l: 52, r: 76, t: 12, b: 26 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  // integer tick steps: counts never get fractional gridline labels
+  const nTicksWanted = 4;
+  const yStep = Math.max(1, niceStep(Math.max(...daily.map(r => r.errors)) / nTicksWanted));
+  const yMax = yStep * nTicksWanted;
+  const x = i => daily.length === 1 ? m.l + iw / 2 : m.l + i * iw / (daily.length - 1);
+  const y = v => m.t + ih - (v / yMax) * ih;
+
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img",
+    "aria-label": "Failed sign-ins per day" });
+
+  // gridlines + y ticks (clean numbers carry the values not directly labeled)
+  for (let i = 0; i <= nTicksWanted; i++) {
+    const v = yStep * i, yy = y(v);
+    svg.appendChild(svgEl(i === 0 ? "line" : "line",
+      { x1: m.l, x2: W - m.r, y1: yy, y2: yy, class: i === 0 ? "axisline" : "gridline" }));
+    const t = svgEl("text", { x: m.l - 8, y: yy + 4, "text-anchor": "end", class: "tick-y" });
+    t.textContent = fmtCompact(v);
+    svg.appendChild(t);
+  }
+  // x ticks ~6
+  const step = Math.max(1, Math.ceil(daily.length / 6));
+  for (let i = 0; i < daily.length; i += step) {
+    const t = svgEl("text", { x: x(i), y: H - 6, "text-anchor": "middle" });
+    t.textContent = dayLabel(daily[i].day);
+    svg.appendChild(t);
+  }
+
+  // area wash + 2px line
+  let dLine = "", dArea = `M ${x(0)} ${y(0)} `;
+  daily.forEach((r, i) => {
+    dLine += (i ? "L" : "M") + ` ${x(i)} ${y(r.errors)} `;
+    dArea += `L ${x(i)} ${y(r.errors)} `;
+  });
+  dArea += `L ${x(daily.length - 1)} ${y(0)} Z`;
+  svg.appendChild(svgEl("path", { d: dArea, fill: critical, "fill-opacity": "0.10", stroke: "none" }));
+  svg.appendChild(svgEl("path", { d: dLine, fill: "none", stroke: critical, "stroke-width": "2",
+    "stroke-linejoin": "round", "stroke-linecap": "round" }));
+
+  // endpoint marker (surface ring) + selective direct label
+  const last = daily[daily.length - 1];
+  svg.appendChild(svgEl("circle", { cx: x(daily.length - 1), cy: y(last.errors), r: 4.5,
+    fill: critical, stroke: "var(--surface-1)", "stroke-width": "2" }));
+  const endLabel = svgEl("text", { x: x(daily.length - 1) + 10, y: y(last.errors) + 4,
+    "text-anchor": "start", style: "fill: var(--text-primary); font-weight: 600" });
+  endLabel.textContent = fmt(last.errors);
+  svg.appendChild(endLabel);
+
+  // crosshair + hover layer: the reader aims at a date, not at the 2px line
+  const cross = svgEl("line", { y1: m.t, y2: m.t + ih, class: "gridline", style: "display:none" });
+  svg.appendChild(cross);
+  const hoverDot = svgEl("circle", { r: 4.5, fill: critical, stroke: "var(--surface-1)",
+    "stroke-width": "2", style: "display:none" });
+  svg.appendChild(hoverDot);
+  const overlay = svgEl("rect", { x: m.l, y: m.t, width: iw, height: ih, fill: "transparent" });
+  overlay.style.cursor = "crosshair";
+  const seriesBlue = getComputedStyle(document.documentElement).getPropertyValue("--series-1").trim();
+  const showAt = (i, evt) => {
+    const r = daily[i];
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i));
+    cross.style.display = "";
+    hoverDot.setAttribute("cx", x(i)); hoverDot.setAttribute("cy", y(r.errors));
+    hoverDot.style.display = "";
+    showTooltip(evt, box => {
+      box.appendChild(el("div", "tt-title", new Date(r.day + "T00:00:00")
+        .toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" })));
+      ttRow(box, critical, "failed", fmt(r.errors));
+      ttRow(box, seriesBlue, "total sign-ins", fmt(r.total));
+      ttRow(box, null, "error rate", r.total ? pct(r.errors / r.total) : "–");
+    });
+  };
+  overlay.addEventListener("pointermove", evt => {
+    const rect = svg.getBoundingClientRect();
+    const px = (evt.clientX - rect.left) * (W / rect.width);
+    const i = Math.max(0, Math.min(daily.length - 1,
+      Math.round((px - m.l) / (iw / Math.max(daily.length - 1, 1)))));
+    showAt(i, evt);
+  });
+  overlay.addEventListener("pointerleave", () => {
+    cross.style.display = "none"; hoverDot.style.display = "none"; hideTooltip();
+  });
+  svg.appendChild(overlay);
+  box.appendChild(svg);
+}
+
+function renderTrendTable(daily) {
+  const t = el("table", "data");
+  const thead = el("thead"); const hr = el("tr");
+  hr.append(el("th", null, "Day"), el("th", "num", "Total sign-ins"),
+            el("th", "num", "Failed"), el("th", "num", "Error rate"));
+  thead.appendChild(hr); t.appendChild(thead);
+  const tb = el("tbody");
+  for (const r of [...daily].reverse()) {
+    const tr = el("tr");
+    tr.append(el("td", null, r.day), el("td", "num", fmt(r.total)),
+              el("td", "num", fmt(r.errors)), el("td", "num", r.total ? pct(r.errors / r.total) : "–"));
+    tb.appendChild(tr);
+  }
+  t.appendChild(tb);
+  return $("#trendTable").replaceChildren(t);
+}
+
+/* ---------- chart/table toggles ---------- */
+document.querySelectorAll(".toggle").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const card = btn.closest(".card");
+    const chart = $(".chart-view", card), table = $(".table-view", card);
+    const showTable = table.style.display === "none";
+    table.style.display = showTable ? "" : "none";
+    chart.style.display = showTable ? "none" : "";
+    btn.textContent = showTable ? "Chart" : "Table";
+  });
+});
+
+/* ---------- resize ---------- */
+let resizeTimer = null;
+addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (lastData) renderTrend(lastData.daily); }, 150);
+});
+
+/* ---------- init: anchor "last 3 months" to the data's newest day ---------- */
+(async function init() {
+  try {
+    const res = await fetch("/meta");
+    if (res.ok) {
+      const meta = await res.json();
+      window.dataMin = meta.min_day; window.dataMax = meta.max_day;
+      $("#metaNote").textContent = meta.max_day ? `data through ${meta.max_day}` : "";
+    }
+  } catch (e) { /* fall back to today */ }
+  state.end = window.dataMax || new Date().toISOString().slice(0, 10);
+  state.start = isoMinus(state.end, 89);
+  $("#startDate").value = state.start;
+  $("#endDate").value = state.end;
+  load();
+})();
+</script>
+</body>
+</html>

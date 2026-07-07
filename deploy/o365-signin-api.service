@@ -1,0 +1,18 @@
+[Unit]
+Description=O365 Sign-In Trend API (uvicorn)
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/home/patrick/Documents/Github/BT_API_O365_SignIns
+Environment=O365_SQLITE_DB=Examples/O365logins.sqlite3
+# Use the start script which sources .env and runs uvicorn via the python module
+ExecStart=/home/patrick/Documents/Github/BT_API_O365_SignIns/start_api.sh
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

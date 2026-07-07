@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 -c ' *)",
+      "Bash(time sqlite3 Examples/O365logins.sqlite3 ' *)",
+      "Bash(sqlite3 Examples/O365logins.sqlite3 \".indices Interactive\")",
+      "Bash(sqlite3 Examples/O365logins.sqlite3 \".indices NonInteractive\")",
+      "Bash(chromium --headless --no-sandbox --screenshot=test.png \"http://127.0.0.1:8741/health\")",
+      "Bash(echo \"exit=$?\")"
+    ]
+  }
+}

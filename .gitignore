@@ -1,0 +1,34 @@
+# Claude Code workspace
+.claude/
+
+# Local/secret config — commit .env.example instead
+.env
+
+# Example data: the multi-GB SQLite databases stay local, but keep the ETL
+# script (Examples/* + negation lets git still see files we re-include)
+Examples/*
+!Examples/InsertJsonData.ps1
+
+# SQLite databases anywhere in the tree
+*.sqlite3
+*.sqlite3.bak
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Runtime logs
+dashboard.log
+nohup.out
+*.log
+
+# Editor/OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
