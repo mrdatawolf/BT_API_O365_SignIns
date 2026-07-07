@@ -32,3 +32,4 @@ nohup.out
 .idea/
 .DS_Store
 Thumbs.db
+Examples/InsertJsonData.ps1
